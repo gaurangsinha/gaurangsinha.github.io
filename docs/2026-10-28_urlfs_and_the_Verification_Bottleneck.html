@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="The reality of machine-generated code.">
+  <meta name="description" content="Testing current models by building urlfs.">
   <title>gaurang.dev | urlfs and the Verification Bottleneck</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -29,91 +29,64 @@
 
 
 <p>
-I wanted to see where current models stand when pushed past standard web boilerplate and into systems software. So I set out to build <b>urlfs</b>.
+My main goal with this project was to see how good current models actually are at writing software. Standard web apps are pretty easy for models now, so I wanted to pick something a bit lower level and see where they struggle.
 </p>
 
 <p>
-The ask is simple, if slightly wierd: an entire stateful operating environment that lives inside a browser address bar.
+I built <a href="https://github.com/gaurangsinha/urlfs" target="_blank">urlfs</a> using <b>Gemini 3.8 Flash High</b> in <b>Antigravity</b>.
+</p>
+
+<h4>⇒ What I was trying to do</h4>
+<p>
+The idea is simple, even if a bit weird: run a WebAssembly program in the browser and store its entire filesystem inside the URL.
 </p>
 
 <p>
-A WebAssembly binary, a virtual filesystem, environment variables, command-line arguments, and standard I/O, all packed into a single client-side URL. You run an wasm executable in your browser, modify files, and the address bar updates in real time. Copy the link, send it to someone, and they boot up your exact machine state. Zero backend, zero server state.
+When you run a program or edit a file, urlfs packs the files together, compresses them, and saves them into the URL hash (<code>#...</code>) in the address bar. If you copy that link and open it somewhere else, you get the exact same files and state back. There is no server and no database. Everything lives in the browser and the link itself.
 </p>
 
+<h4>⇒ How I approached it</h4>
 <p>
-To make this work without cheating, it needed real systems plumbing:
+I wanted the whole thing to be a single HTML file with no external dependencies. To make it actually work, it needed a few pieces:
 </p>
 
 <ul>
-  <li>A custom <b>WASI Preview 1</b> runtime running inside a Web Worker.</li>
-  <li>A binary wire format, compressed with raw DEFLATE (<code>deflate-raw</code>) into a base64url hash fragment.</li>
-  <li>An in-memory <b>WebAssembly bytecode assembler</b> capable of emitting working modules on the fly.</li>
-  <li>A <b>BusyBox simulation</b> featuring 30 standalone applets (<code>cat</code>, <code>cp</code>, <code>grep</code>, <code>head</code>, <code>tail</code>, <code>stat</code>, <code>df</code>, <code>free</code>, <code>ps</code>, and an interactive <code>sh</code>) implemented directly in raw WASM instructions.</li>
+  <li>A WASI (Preview 1) runtime inside a Web Worker so WebAssembly programs can read arguments, edit files, and print to a terminal.</li>
+  <li>A small binary format that packs all files (skipping <code>/tmp</code>), compresses them with <code>deflate-raw</code>, and encodes them into the URL hash.</li>
+  <li>A WebAssembly bytecode builder in JavaScript, so the built-in demos are created directly as <code>.wasm</code> binaries without needing Rust or Emscripten.</li>
+  <li>Four demos to test it out: a counter, a CLI text processor, a logger that keeps <code>/tmp</code> out of the URL, and a BusyBox-like shell with 30 basic Linux commands (<code>ls</code>, <code>cat</code>, <code>cp</code>, <code>mv</code>, <code>grep</code>, <code>tail</code>, <code>stat</code>, <code>df</code>, <code>free</code>, <code>ps</code>, <code>base64</code>, etc.).</li>
 </ul>
 
 <p>
-I built the entire project with <b>Gemini 3.8 Flash High</b> using <b>Antigravity</b>.
+The code quickly grew to a few thousand lines, and I was not going to read every line of generated WebAssembly bytecode by hand. So I focused on automated tests to check each part:
+</p>
+
+<ul>
+  <li><code>test_wire_format.js</code> checks that packing and unpacking files preserves everything and leaves out <code>/tmp</code>.</li>
+  <li><code>test_all_demos.js</code> validates the generated <code>.wasm</code> binaries and runs the standalone demos in Node.</li>
+  <li><code>test_in_chrome.js</code> opens <code>index.html</code> in headless Chrome, runs the demos and BusyBox commands, edits files in the UI, and reloads from a copied URL hash to make sure state persists.</li>
+</ul>
+
+<h4>⇒ What I ended up with</h4>
+<p>
+It works. Everything bundles into a single <code>index.html</code> file (about 160 KB). You can run the demos, edit files or inspect the <code>.wasm</code> binary in the workbench, use the shell, and copy the URL to share your state. You can try it using the <a href="https://htmlpreview.github.io/?https://github.com/gaurangsinha/urlfs/blob/main/index.html" target="_blank">online preview</a> or look at the code on <a href="https://github.com/gaurangsinha/urlfs" target="_blank">GitHub</a>.
 </p>
 
 <p>
-Here is what I learned.
+What surprised me most was how well the model held everything together. I expected it to start making up function names, mess up memory offsets, or fall apart once the code grew past a few thousand lines. That didn't really happen. It built the WASI host, the bytecode builder, and all 30 BusyBox commands in raw WebAssembly instructions while keeping the overall design consistent.
 </p>
 
-<h4>⇒ One-Shot Structural Competence</h4>
+<h4>⇒ What I learned</h4>
 <p>
-Going in, I anticipated the usual failure modes that have plagued LLM-assisted programming: confident hallucinations of function names, sloppy alignment and context drift as the codebase crossed 3,000 lines.
-</p>
-
-<p>
-That is not what happened. The model showed an amazing degree of competence.
+The hardest part of the project was not writing the code, it was verifying it.
 </p>
 
 <p>
-More strikingly, it wrote the bytecode emitter and assembled 30 BusyBox applets directly into binary WASM without relying on an external compiler toolchain like Emscripten or Rust. It understood WebAssembly's stack machine semantics, local variable indices, and structured control flow blocks (<code>block</code>, <code>loop</code>, <code>br_if</code>) with virtually zero architectural hallucinations.
+Even when the model got almost everything right, real bugs still showed up in edge cases. For example, the app passed all local tests in Chrome, then broke when opened through GitHub's HTML preview proxy because the proxy rewrote the script tags. You only catch things like that by testing in the same setup people actually use.
 </p>
 
 <p>
-Surprisingly, the system was synthesized with speed and shocking coherence.
-</p>
-
-<h4>⇒ Verification is the New Bottleneck</h4>
-<p>
-When the cost of producing syntactically plausible, complex systems code drops to near zero, the developer's role fundamentally inverts.
-</p>
-
-<p>
-You no longer spend your day writing implementations. But you also cannot simply eyeball 3,000 lines of generated code or trust that a binary handles edge cases cleanly across all browsers.
-</p>
-
-<p>
-The developer's job shifts entirely to <b>verification</b>.
-</p>
-
-<p>
-Nearly all the human effort on <code>urlfs</code> went into building the harness:
-</p>
-
-<ol>
-  <li><b>Wire-format fuzzing</b> (<code>test_wire_format.js</code>): Verifying roundtrip serialization, bit-level integrity, and raw DEFLATE boundary conditions.</li>
-  <li><b>Bytecode validation</b> (<code>test_all_demos.js</code>): Running all 30 BusyBox applets and demo binaries through the WASI runtime in Node to assert standard stream outputs.</li>
-  <li><b>End-to-End browser automation</b> (<code>test_in_chrome.js</code>): Spawning headless Chrome over the DevTools Protocol to verify that the Web Worker, VFS synchronization, terminal UI, and URL hash updates didn't race or desync under real DOM conditions.</li>
-</ol>
-
-<p>
-In an AI-dominated workflow, unverified code is just liability. If you haven't written the automated harness to rigorously falsify the model's output, you haven't actually built software, you've just accumulated debt.
-</p>
-
-<h4>⇒ The Gating Factor</h4>
-<p>
-There is a natural progression in how we interact with computing abstractions. Previously, we moved from writing raw assembly to higher-level compiled languages, the compiler took over register allocation and instruction scheduling, and we adjusted our mental models to interface design and algorithmic complexity.
-</p>
-
-<p>
-Working with the current models on <code>urlfs</code> felt like another step across that boundary. The model doesn't just autocomplete boilerplate; it holds large, complex system interfaces in working memory and generates functional implementations across multiple layers of abstraction.
-</p>
-
-<p>
-The bottleneck is no longer synthesis. The bottleneck is our ability to specify constraints and build deterministic verification loops fast enough to keep up with the generator.
+When a model can generate thousands of lines of working code in minutes, your job changes. You spend a lot less time typing code and a lot more time figuring out how to test it. Without good automated checks, you just end up with a lot of code you cannot really trust.
 </p>
 
 <p>
